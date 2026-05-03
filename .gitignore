@@ -1,0 +1,19 @@
+# Environment — never commit API keys
+.env
+.env.*
+
+# Dependencies
+node_modules/
+
+# Build output
+dist/
+dist-server/
+
+# Angular cache
+.angular/
+
+# Generated files
+*.pdf
+
+# OS
+.DS_Store

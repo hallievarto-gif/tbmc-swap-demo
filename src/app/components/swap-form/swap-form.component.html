@@ -1,0 +1,206 @@
+<div class="page">
+
+  <!-- ── Header ── -->
+  <header class="header">
+    <div class="header-inner">
+      <div class="header-top">
+        <div class="logo">
+          <span class="logo-mark">◈</span>
+          <span class="logo-name">TBMC</span>
+          <span class="logo-divider">·</span>
+          <span class="logo-sub">Stablecoin Swap Demo</span>
+        </div>
+
+        <!-- Live BitGo connection indicator -->
+        <div class="connection-pill connected" *ngIf="walletInfo">
+          <span class="pill-dot"></span>
+          BitGo Connected &nbsp;·&nbsp; {{ walletInfo.coin | uppercase }} &nbsp;·&nbsp; {{ walletInfo.label }}
+        </div>
+        <div class="connection-pill error" *ngIf="walletError">
+          <span class="pill-dot"></span>
+          Backend offline. Run <code>npm run server</code>
+        </div>
+        <div class="connection-pill connecting" *ngIf="!walletInfo && !walletError">
+          <span class="pill-dot"></span>
+          Connecting to BitGo…
+        </div>
+      </div>
+
+      <p class="header-desc">
+        Live integration with BitGo testnet custody.
+        Demonstrates the full TBMC swap lifecycle: authenticated API request →
+        BitGo custody verification → structured reconciliation webhook.
+      </p>
+    </div>
+  </header>
+
+  <main class="main">
+
+    <!-- ── Wallet Info ── -->
+    <section class="card wallet-card" *ngIf="walletInfo">
+      <h2 class="card-title">Live BitGo Custody Wallet</h2>
+      <dl class="meta-list">
+        <dt>Wallet ID</dt>
+        <dd><code>{{ walletInfo.id }}</code></dd>
+        <dt>Label</dt>
+        <dd>{{ walletInfo.label }}</dd>
+        <dt>Asset</dt>
+        <dd>{{ walletInfo.coin | uppercase }}</dd>
+        <dt>Testnet Balance</dt>
+        <dd>{{ walletInfo.balance || '0' }} (testnet, no real value)</dd>
+      </dl>
+    </section>
+
+    <!-- ── Swap Request Form ── -->
+    <section class="card">
+      <h2 class="card-title">New Swap</h2>
+
+      <form [formGroup]="swapForm" (ngSubmit)="submitSwap()" novalidate>
+
+        <div class="field">
+          <label class="label" for="amount">Amount (USD)</label>
+          <input
+            id="amount"
+            class="input"
+            type="number"
+            formControlName="amount"
+            placeholder="10000.00"
+            step="0.01"
+            min="0.01"
+          />
+          <span class="field-error"
+            *ngIf="swapForm.get('amount')?.invalid && swapForm.get('amount')?.touched">
+            Enter a valid amount greater than $0.00
+          </span>
+        </div>
+
+        <div class="field-row">
+          <div class="field">
+            <label class="label">From</label>
+            <!-- Locked to USDC. This is the BitGo custody wallet we hold.
+                 TBMC handles delivery of the destination stablecoin from their reserves. -->
+            <div class="input input-locked">
+              USDC
+              <span class="locked-hint">your BitGo wallet</span>
+            </div>
+          </div>
+          <div class="arrow-divider">→</div>
+          <div class="field">
+            <label class="label" for="toCurrency">To</label>
+            <select id="toCurrency" class="input select" formControlName="toCurrency">
+              <option *ngFor="let c of toCurrencies" [value]="c">{{ c }}</option>
+            </select>
+          </div>
+        </div>
+
+        <div class="rate-badge">
+          Rate: <strong>1.0000</strong>
+          <span class="rate-note">TBMC guarantees 1:1 parity</span>
+        </div>
+
+        <div class="field">
+          <label class="label" for="invoiceRef">Invoice Reference</label>
+          <input id="invoiceRef" class="input" type="text" formControlName="invoiceRef"
+            placeholder="INV-2024-001" autocomplete="off" />
+          <span class="field-hint">
+            Embedded in the settlement payload so your accounting system can match
+            this transaction to an existing record without manual lookup.
+          </span>
+          <span class="field-error"
+            *ngIf="swapForm.get('invoiceRef')?.invalid && swapForm.get('invoiceRef')?.touched">
+            Required. Letters, numbers, and hyphens only (max 64 chars).
+          </span>
+        </div>
+
+        <div class="form-actions">
+          <button type="submit" class="btn-primary" [disabled]="isLoading">
+            <span *ngIf="!isLoading">Submit Swap</span>
+            <span *ngIf="isLoading" class="btn-loading">
+              <span class="spinner-sm"></span>
+              {{ state === 'submitting' ? 'Submitting…' : state === 'pending' ? 'Awaiting BitGo…' : 'Settling…' }}
+            </span>
+          </button>
+          <button type="button" class="btn-ghost"
+            *ngIf="state === 'settled' || state === 'error'" (click)="resetForm()">
+            New Swap
+          </button>
+        </div>
+      </form>
+    </section>
+
+    <!-- ── Outbound API Request Preview ── -->
+    <section class="card code-card" *ngIf="state !== 'idle'">
+      <h2 class="card-title">Outbound API Request</h2>
+      <p class="card-desc">
+        POST fired to the local Express backend, which authenticates to BitGo
+        server-side. The <code>Idempotency-Key</code> prevents double processing
+        on retries.
+      </p>
+      <pre class="code-block"><span class="code-method">POST</span> http://localhost:3000/api/swap
+<span class="code-header">Content-Type:</span> application/json
+<span class="code-header">Idempotency-Key:</span> {{ lastIdempotencyKey }}
+
+{{ requestPreview }}</pre>
+    </section>
+
+    <!-- ── Swap Status ── -->
+    <section class="card" *ngIf="swapResponse">
+      <h2 class="card-title">API Response</h2>
+      <div class="status-row">
+        <span class="badge"
+          [class.badge-pending]="state === 'pending' || state === 'settling' || state === 'submitting'"
+          [class.badge-settled]="state === 'settled'"
+          [class.badge-error]="state === 'error'">
+          {{ swapResponse.status | uppercase }}
+        </span>
+      </div>
+      <dl class="meta-list">
+        <dt>Transaction ID</dt>
+        <dd><code>{{ swapResponse.transaction_id }}</code></dd>
+        <dt>Created at</dt>
+        <dd>{{ swapResponse.created_at }}</dd>
+        <ng-container *ngIf="swapResponse.custody">
+          <dt>Custody provider</dt>
+          <dd>{{ swapResponse.custody.provider }}</dd>
+          <dt>BitGo wallet</dt>
+          <dd><code>{{ swapResponse.custody.wallet_id }}</code></dd>
+        </ng-container>
+      </dl>
+      <p class="pending-notice" *ngIf="state === 'pending' || state === 'settling'">
+        <span class="spinner-sm"></span>
+        {{ state === 'pending' ? 'Routing through BitGo custody…' : 'Verifying settlement…' }}
+      </p>
+    </section>
+
+    <!-- ── Webhook Settlement Payload ── -->
+    <section class="card webhook-card" *ngIf="webhookPayload">
+      <div class="webhook-header-row">
+        <h2 class="card-title">Inbound Webhook: Settlement Confirmation</h2>
+        <span class="sig-badge" [class.sig-ok]="webhookVerified" [class.sig-fail]="!webhookVerified">
+          {{ webhookVerified ? '✓ HMAC-SHA256 verified' : '✗ Signature invalid' }}
+        </span>
+      </div>
+      <p class="card-desc">
+        The Express server called BitGo to confirm custody, signed this payload
+        with HMAC-SHA256, and returned it. Signature verification ran server-side
+        using <code>crypto.timingSafeEqual</code> before the payload was accepted.
+        This JSON is the reconciliation record, structured to import directly
+        into QuickBooks, Xero, Puzzle, or Rillet.
+      </p>
+      <pre class="code-block code-webhook">{{ webhookJson }}</pre>
+    </section>
+
+    <!-- ── Error Panel ── -->
+    <section class="card error-card" *ngIf="state === 'error'">
+      <h2 class="card-title">Error</h2>
+      <p class="error-message">{{ errorMessage }}</p>
+    </section>
+
+  </main>
+
+  <footer class="footer">
+    Testnet integration. No real funds are moved.
+    BitGo testnet · TARCUSDC · TBMC clearinghouse demo.
+  </footer>
+
+</div>
